@@ -5,10 +5,12 @@
 ## Правила
 
 - Увесь застосунок — один файл `index.html` (HTML, CSS і JavaScript разом). Без фреймворків, бібліотек і залежностей.
+- Виняток: модульний Firebase JS SDK версії 13.5.0 з CDN `https://www.gstatic.com/firebasejs/` (лише `firebase-app` і `firebase-firestore`) і файл `firebase-config.js` з налаштуваннями вебзастосунку.
 - Інтерфейс і коментарі в коді пишемо українською.
 - Зміни робимо маленькими. Одна зміна — одна задача.
 - Перед великою зміною спершу покажи план і дочекайся згоди.
 - Формат збережених даних не змінюй без вагомої причини, бо інакше в користувачів пропадуть картки. Ключі: `kanban-cards` (масив `{ id, text, status, createdAt, color, priority }`) і `kanban-theme`.
+- Картки зберігаються у Firestore за шляхом `users/{CURRENT_USER_ID}/cards/{id}` з полями `title`, `column`, `createdAt`, `priority`, `color`. Старий ключ `kanban-cards` у браузері не читаємо й не видаляємо.
 - Текст карток виводимо лише через `textContent`, ніколи через `innerHTML`.
 
 ## Вимоги
