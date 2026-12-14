@@ -354,8 +354,15 @@
   <button type="button" id="toast-undo">Скасувати</button>
 </div>
 
-<script>
-  const STORAGE_KEY = 'kanban-cards';
+<script type="module">
+  import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js';
+  import { getFirestore, collection, doc, getDocsFromServer, setDoc, updateDoc, deleteDoc }
+    from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js';
+  import { firebaseConfig } from './firebase-config.js';
+
+  // Заняття 18: замінити на ідентифікатор облікового запису після Входу
+  const CURRENT_USER_ID = 'demo-user';
+
   const THEME_KEY = 'kanban-theme';
   const MAX_LENGTH = 200;
   const UNDO_MS = 5000;
@@ -398,6 +405,7 @@
 
   // ---------- Сховище ----------
 
+  // Тема й далі зберігається в браузері
   const storageAvailable = (() => {
     try {
       const probe = '__kanban_probe__';
@@ -409,39 +417,61 @@
     }
   })();
 
-  function warnStorage() {
+  // Картки зберігаються в хмарі: users/{CURRENT_USER_ID}/cards/{id}
+  const db = getFirestore(initializeApp(firebaseConfig));
+  const cardsRef = collection(db, 'users', CURRENT_USER_ID, 'cards');
+
+  const SAVE_ERROR = 'Не вдалося зберегти зміну. Перевірте з’єднання й спробуйте ще раз.';
+  const LOAD_ERROR = 'Не вдалося завантажити картки з хмари. Оновіть сторінку.';
+
+  // Картка в застосунку → документ у хмарі
+  function toCloud(card) {
+    return {
+      title: card.text,
+      column: card.status,
+      createdAt: card.createdAt,
+      priority: card.priority,
+      color: card.color,
+    };
+  }
+
+  // Документ у хмарі → картка в застосунку; некоректні документи пропускаємо
+  function fromCloud(id, data) {
+    if (!data || typeof data.title !== 'string' || !COLUMNS.some(col => col.id === data.column)) return null;
+    return {
+      id,
+      text: data.title,
+      status: data.column,
+      createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
+      color: COLORS.some(col => col.id === data.color) ? data.color : null,
+      priority: PRIORITIES.some(p => p.id === data.priority) ? data.priority : DEFAULT_PRIORITY,
+    };
+  }
+
+  async function loadCards() {
+    // Лише з сервера: якщо хмара недоступна, показуємо помилку, а не порожню дошку
+    const snapshot = await getDocsFromServer(cardsRef);
+    return snapshot.docs
+      .map(d => fromCloud(d.id, d.data()))
+      .filter(Boolean)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  function saveCard(card) {
+    return setDoc(doc(cardsRef, card.id), toCloud(card));
+  }
+
+  function updateCard(id, fields) {
+    return updateDoc(doc(cardsRef, id), fields);
+  }
+
+  function removeCard(id) {
+    return deleteDoc(doc(cardsRef, id));
+  }
+
+  function showLoadError() {
+    storageWarning.textContent = LOAD_ERROR;
     storageWarning.hidden = false;
-  }
-
-  function load() {
-    if (!storageAvailable) return [];
-    try {
-      const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      if (!Array.isArray(data)) return [];
-      // Лишаємо тільки коректні картки; старим карткам без дати ставимо поточну,
-      // без пріоритету — «Середній»
-      return data
-        .filter(c => c && typeof c.text === 'string' && COLUMNS.some(col => col.id === c.status))
-        .map(c => ({
-          id: String(c.id || newId()),
-          text: c.text,
-          status: c.status,
-          createdAt: c.createdAt || new Date().toISOString(),
-          color: COLORS.some(col => col.id === c.color) ? c.color : null,
-          priority: PRIORITIES.some(p => p.id === c.priority) ? c.priority : DEFAULT_PRIORITY,
-        }));
-    } catch {
-      return [];
-    }
-  }
-
-  function save() {
-    if (!storageAvailable) return;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(cards));
-    } catch {
-      warnStorage();
-    }
   }
 
   // ---------- Дані ----------
@@ -451,21 +481,41 @@
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
   }
 
-  let cards = load();
-  // Масив зберігає порядок: картки колонки показуються в порядку появи в масиві
+  let cards = [];
+  let loaded = false;
+  // Масив зберігає порядок: картки колонки показуються в порядку появи в масиві.
+  // Зміни видно одразу, а в хмару вони записуються слідом; якщо запис не вдався,
+  // картка повертається до попереднього стану.
 
   function addCard(text, priority) {
     if (!PRIORITIES.some(p => p.id === priority)) priority = DEFAULT_PRIORITY;
-    cards.push({ id: newId(), text, status: 'todo', createdAt: new Date().toISOString(), color: null, priority });
-    save();
+    const card = { id: newId(), text, status: 'todo', createdAt: new Date().toISOString(), color: null, priority };
+    cards.push(card);
     render();
+    saveCard(card).catch(() => {
+      cards = cards.filter(c => c.id !== card.id);
+      render();
+      // Текст повертається в поле, якщо там порожньо
+      if (input.value.trim() === '') {
+        input.value = text;
+        updateAddState();
+      }
+      showError(SAVE_ERROR);
+    });
   }
 
   function addExamples() {
     const createdAt = new Date().toISOString();
-    EXAMPLES.forEach(example => cards.push({ id: newId(), createdAt, ...example }));
-    save();
+    const added = EXAMPLES.map(example => ({ id: newId(), createdAt, ...example }));
+    cards.push(...added);
     render();
+    added.forEach(card => {
+      saveCard(card).catch(() => {
+        cards = cards.filter(c => c.id !== card.id);
+        render();
+        showError(SAVE_ERROR);
+      });
+    });
   }
 
   document.getElementById('add-examples').addEventListener('click', addExamples);
@@ -473,20 +523,33 @@
   function setColor(id, color) {
     const card = cards.find(c => c.id === id);
     if (!card) return;
+    const previous = card.color;
     // Повторне натискання на вибраний колір знімає мітку
     card.color = card.color === color ? null : color;
-    save();
     render();
+    updateCard(id, { color: card.color }).catch(() => {
+      card.color = previous;
+      render();
+      showError(SAVE_ERROR);
+    });
   }
 
   function moveCard(id, status) {
     const index = cards.findIndex(c => c.id === id);
     if (index === -1) return;
     const [card] = cards.splice(index, 1);
+    const previous = card.status;
     card.status = status;
     cards.push(card); // у кінець цільової колонки
-    save();
     render();
+    updateCard(id, { column: status }).catch(() => {
+      const current = cards.indexOf(card);
+      if (current !== -1) cards.splice(current, 1);
+      card.status = previous;
+      cards.splice(Math.min(index, cards.length), 0, card);
+      render();
+      showError(SAVE_ERROR);
+    });
   }
 
   let pendingUndo = null;
@@ -496,15 +559,31 @@
     const index = cards.findIndex(c => c.id === id);
     if (index === -1) return;
     const [card] = cards.splice(index, 1);
-    save();
     render();
     showUndoToast(card, index);
+    removeCard(id).catch(() => {
+      // Картка повертається на своє місце, якщо її ще не повернуло «Скасувати»
+      if (!cards.includes(card)) cards.splice(Math.min(index, cards.length), 0, card);
+      render();
+      showError(SAVE_ERROR);
+    });
   }
 
   function showUndoToast(card, index) {
     pendingUndo = { card, index };
     const preview = card.text.length > 40 ? card.text.slice(0, 40) + '…' : card.text;
     toastText.textContent = `Картку «${preview}» видалено`;
+    toastUndo.hidden = false;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideToast, UNDO_MS);
+  }
+
+  // Те саме сповіщення, але без кнопки «Скасувати»
+  function showError(message) {
+    pendingUndo = null;
+    toastText.textContent = message;
+    toastUndo.hidden = true;
     toast.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(hideToast, UNDO_MS);
@@ -520,9 +599,14 @@
     if (!pendingUndo) return;
     const { card, index } = pendingUndo;
     cards.splice(Math.min(index, cards.length), 0, card);
-    save();
     render();
     hideToast();
+    saveCard(card).catch(() => {
+      // Відновити не вдалося: картка знову зникає
+      cards = cards.filter(c => c !== card);
+      render();
+      showError(SAVE_ERROR);
+    });
   });
 
   // ---------- Відмальовування ----------
@@ -553,7 +637,8 @@
 
   function render() {
     board.replaceChildren();
-    boardEmpty.hidden = cards.length > 0;
+    // Порожню дошку показуємо лише після успішного завантаження з хмари
+    boardEmpty.hidden = !loaded || cards.length > 0;
 
     COLUMNS.forEach((col, index) => {
       const items = cards.filter(c => c.status === col.id);
@@ -703,11 +788,20 @@
 
   // ---------- Старт ----------
 
-  if (!storageAvailable) warnStorage();
   updateThemeButton();
   updateAddState();
   render();
   input.focus();
+
+  loadCards()
+    .then(loadedCards => {
+      // Картки, додані до завершення завантаження, лишаються в кінці
+      const ids = new Set(loadedCards.map(c => c.id));
+      cards = [...loadedCards, ...cards.filter(c => !ids.has(c.id))];
+      loaded = true;
+      render();
+    })
+    .catch(showLoadError);
 </script>
 </body>
 </html>
