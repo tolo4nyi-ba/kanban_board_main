@@ -127,6 +127,45 @@
   .theme-toggle:hover { border-color: var(--accent); color: var(--accent); }
   .theme-toggle .icon { font-size: 1rem; line-height: 1; }
 
+  .header-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .header-actions [hidden] { display: none; }
+
+  .auth {
+    max-width: 380px; margin: 40px auto 0; padding: 24px;
+    background: var(--surface);
+    border: 1px solid var(--border); border-radius: 14px;
+    box-shadow: var(--shadow);
+  }
+  .auth h2 { margin: 0 0 16px; font-size: 1.25rem; }
+  .auth form { display: flex; flex-direction: column; gap: 6px; }
+  .auth label { font-size: .9rem; color: var(--muted); }
+  .auth input {
+    margin-bottom: 8px; padding: 12px 14px;
+    font: inherit; color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border); border-radius: 10px;
+    outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  .auth input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+  .auth-error {
+    margin: 0 0 8px; padding: 10px 12px;
+    background: var(--warning-bg); color: var(--warning-text);
+    border-radius: 10px; font-size: .92rem;
+  }
+  .auth-error[hidden] { display: none; }
+  .auth-buttons { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+  .btn-secondary {
+    padding: 12px 20px;
+    font: inherit; font-weight: 600; color: var(--text);
+    background: transparent; border: 1px solid var(--border); border-radius: 10px;
+    cursor: pointer; transition: border-color .15s, color .15s, opacity .15s;
+  }
+  .btn-secondary:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .btn-secondary:disabled { opacity: .45; cursor: not-allowed; }
+
   .storage-warning {
     margin: 0 0 20px; padding: 12px 14px;
     background: var(--warning-bg); color: var(--warning-text);
@@ -310,15 +349,35 @@
       <h1>Канбан-дошка</h1>
       <p class="subtitle">Плануйте завдання й відстежуйте їхній прогрес.</p>
     </div>
-    <button class="theme-toggle" id="theme-toggle" type="button">
-      <span class="icon" aria-hidden="true"></span>
-      <span class="label"></span>
-    </button>
+    <div class="header-actions">
+      <button class="theme-toggle" id="theme-toggle" type="button">
+        <span class="icon" aria-hidden="true"></span>
+        <span class="label"></span>
+      </button>
+      <button class="theme-toggle" id="sign-out" type="button" hidden>Вийти</button>
+    </div>
   </header>
 
-  <p class="storage-warning" id="storage-warning" role="alert" hidden>
-    Сховище браузера недоступне (можливо, увімкнено приватний режим). Дошка працює, але зміни не збережуться після оновлення сторінки.
-  </p>
+  <!-- Вхід і Реєстрація: видно, лише поки Користувач не увійшов -->
+  <section class="auth" id="auth-view" aria-labelledby="auth-title" hidden>
+    <h2 id="auth-title">Вхід</h2>
+    <form id="auth-form" novalidate>
+      <label for="auth-email">Електронна пошта</label>
+      <input id="auth-email" type="email" autocomplete="email" required>
+      <label for="auth-password">Пароль</label>
+      <input id="auth-password" type="password" autocomplete="current-password" required>
+      <p class="auth-error" id="auth-error" role="alert" hidden></p>
+      <div class="auth-buttons">
+        <button class="btn-primary" id="sign-in" type="submit">Увійти</button>
+        <button class="btn-secondary" id="sign-up" type="button">Створити акаунт</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Дошка: видно, лише коли Користувач увійшов -->
+  <div id="app-view" hidden>
+
+  <p class="storage-warning" id="storage-warning" role="alert" hidden></p>
 
   <form class="add" id="add-form" autocomplete="off">
     <div class="add-row">
@@ -342,6 +401,8 @@
 
   <main class="board" id="board"></main>
 
+  </div>
+
   <p class="credit">
     Фото: Прая-ду-Норте, Назаре —
     <a href="https://commons.wikimedia.org/wiki/File:Praia_Do_Norte_Nazar%C3%A9_High_Waves_(205617995).jpeg" target="_blank" rel="noopener">Luís Ascenso</a>,
@@ -358,10 +419,9 @@
   import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js';
   import { getFirestore, collection, doc, getDocsFromServer, setDoc, updateDoc, deleteDoc }
     from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-firestore.js';
+  import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut }
+    from 'https://www.gstatic.com/firebasejs/13.5.0/firebase-auth.js';
   import { firebaseConfig } from './firebase-config.js';
-
-  // Заняття 18: замінити на ідентифікатор облікового запису після Входу
-  const CURRENT_USER_ID = 'demo-user';
 
   const THEME_KEY = 'kanban-theme';
   const MAX_LENGTH = 200;
@@ -402,6 +462,15 @@
   const toastText = document.getElementById('toast-text');
   const toastUndo = document.getElementById('toast-undo');
   const themeToggle = document.getElementById('theme-toggle');
+  const appView = document.getElementById('app-view');
+  const authView = document.getElementById('auth-view');
+  const authForm = document.getElementById('auth-form');
+  const authEmail = document.getElementById('auth-email');
+  const authPassword = document.getElementById('auth-password');
+  const authError = document.getElementById('auth-error');
+  const signInButton = document.getElementById('sign-in');
+  const signUpButton = document.getElementById('sign-up');
+  const signOutButton = document.getElementById('sign-out');
 
   // ---------- Сховище ----------
 
@@ -417,9 +486,22 @@
     }
   })();
 
-  // Картки зберігаються в хмарі: users/{CURRENT_USER_ID}/cards/{id}
-  const db = getFirestore(initializeApp(firebaseConfig));
-  const cardsRef = collection(db, 'users', CURRENT_USER_ID, 'cards');
+  // Картки зберігаються в хмарі: users/{ідентифікатор Користувача}/cards/{id}
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+  const auth = getAuth(app);
+  // Заповнюється після Входу, очищається після Виходу
+  let cardsRef = null;
+  // Номер сесії: відповіді на запити попередньої сесії ігноруються
+  let session = 0;
+
+  // Обгортка для відповіді на запит: виконується, лише якщо сесія не змінилась
+  function sameSession(callback) {
+    const started = session;
+    return (...args) => {
+      if (started === session) callback(...args);
+    };
+  }
 
   const SAVE_ERROR = 'Не вдалося зберегти зміну. Перевірте з’єднання й спробуйте ще раз.';
   const LOAD_ERROR = 'Не вдалося завантажити картки з хмари. Оновіть сторінку.';
@@ -492,7 +574,7 @@
     const card = { id: newId(), text, status: 'todo', createdAt: new Date().toISOString(), color: null, priority };
     cards.push(card);
     render();
-    saveCard(card).catch(() => {
+    saveCard(card).catch(sameSession(() => {
       cards = cards.filter(c => c.id !== card.id);
       render();
       // Текст повертається в поле, якщо там порожньо
@@ -501,7 +583,7 @@
         updateAddState();
       }
       showError(SAVE_ERROR);
-    });
+    }));
   }
 
   function addExamples() {
@@ -510,11 +592,11 @@
     cards.push(...added);
     render();
     added.forEach(card => {
-      saveCard(card).catch(() => {
+      saveCard(card).catch(sameSession(() => {
         cards = cards.filter(c => c.id !== card.id);
         render();
         showError(SAVE_ERROR);
-      });
+      }));
     });
   }
 
@@ -527,11 +609,11 @@
     // Повторне натискання на вибраний колір знімає мітку
     card.color = card.color === color ? null : color;
     render();
-    updateCard(id, { color: card.color }).catch(() => {
+    updateCard(id, { color: card.color }).catch(sameSession(() => {
       card.color = previous;
       render();
       showError(SAVE_ERROR);
-    });
+    }));
   }
 
   function moveCard(id, status) {
@@ -542,14 +624,14 @@
     card.status = status;
     cards.push(card); // у кінець цільової колонки
     render();
-    updateCard(id, { column: status }).catch(() => {
+    updateCard(id, { column: status }).catch(sameSession(() => {
       const current = cards.indexOf(card);
       if (current !== -1) cards.splice(current, 1);
       card.status = previous;
       cards.splice(Math.min(index, cards.length), 0, card);
       render();
       showError(SAVE_ERROR);
-    });
+    }));
   }
 
   let pendingUndo = null;
@@ -561,12 +643,12 @@
     const [card] = cards.splice(index, 1);
     render();
     showUndoToast(card, index);
-    removeCard(id).catch(() => {
+    removeCard(id).catch(sameSession(() => {
       // Картка повертається на своє місце, якщо її ще не повернуло «Скасувати»
       if (!cards.includes(card)) cards.splice(Math.min(index, cards.length), 0, card);
       render();
       showError(SAVE_ERROR);
-    });
+    }));
   }
 
   function showUndoToast(card, index) {
@@ -601,12 +683,12 @@
     cards.splice(Math.min(index, cards.length), 0, card);
     render();
     hideToast();
-    saveCard(card).catch(() => {
+    saveCard(card).catch(sameSession(() => {
       // Відновити не вдалося: картка знову зникає
       cards = cards.filter(c => c !== card);
       render();
       showError(SAVE_ERROR);
-    });
+    }));
   });
 
   // ---------- Відмальовування ----------
@@ -786,22 +868,134 @@
 
   systemDark.addEventListener('change', updateThemeButton);
 
+  // ---------- Вхід, Реєстрація, Вихід ----------
+
+  const MIN_PASSWORD_LENGTH = 8;
+  const WRONG_CREDENTIALS = 'Неправильна пошта або пароль.';
+  const SIGN_OUT_ERROR = 'Не вдалося вийти. Спробуйте ще раз.';
+
+  // Код помилки Firebase → коротке повідомлення без зайвих деталей
+  function authErrorMessage(code, isSignUp) {
+    switch (code) {
+      case 'auth/invalid-credential':
+      case 'auth/invalid-login-credentials':
+      case 'auth/wrong-password':
+      case 'auth/user-not-found':
+        return WRONG_CREDENTIALS;
+      case 'auth/invalid-email':
+        return isSignUp ? 'Введіть правильну адресу електронної пошти.' : WRONG_CREDENTIALS;
+      case 'auth/email-already-in-use':
+        return 'Не вдалося створити акаунт. Можливо, пошта вже зареєстрована.';
+      case 'auth/weak-password':
+        return `Пароль має містити щонайменше ${MIN_PASSWORD_LENGTH} символів.`;
+      case 'auth/network-request-failed':
+        return 'Немає з’єднання. Спробуйте ще раз.';
+      case 'auth/too-many-requests':
+        return 'Забагато спроб. Спробуйте пізніше.';
+      default:
+        return isSignUp ? 'Не вдалося створити акаунт. Спробуйте ще раз.' : 'Не вдалося увійти. Спробуйте ще раз.';
+    }
+  }
+
+  function showAuthError(message) {
+    authError.textContent = message;
+    authError.hidden = false;
+  }
+
+  function setAuthBusy(busy) {
+    signInButton.disabled = busy;
+    signUpButton.disabled = busy;
+  }
+
+  // Пароль береться з поля лише тут, одразу передається у Firebase і ніде не зберігається
+  async function submitAuth(isSignUp) {
+    const email = authEmail.value.trim();
+    if (!email || !authPassword.value) {
+      showAuthError('Введіть пошту й пароль.');
+      return;
+    }
+    if (isSignUp && authPassword.value.length < MIN_PASSWORD_LENGTH) {
+      showAuthError(`Пароль має містити щонайменше ${MIN_PASSWORD_LENGTH} символів.`);
+      authPassword.value = '';
+      authPassword.focus();
+      return;
+    }
+    authError.hidden = true;
+    setAuthBusy(true);
+    try {
+      const signIn = isSignUp ? createUserWithEmailAndPassword : signInWithEmailAndPassword;
+      await signIn(auth, email, authPassword.value);
+      // Далі екран перемикає onAuthStateChanged
+    } catch (error) {
+      showAuthError(authErrorMessage(error && error.code, isSignUp));
+      authPassword.focus();
+    } finally {
+      // Пошта лишається в полі, пароль — ні
+      authPassword.value = '';
+      setAuthBusy(false);
+    }
+  }
+
+  authForm.addEventListener('submit', e => {
+    e.preventDefault();
+    submitAuth(false);
+  });
+  signUpButton.addEventListener('click', () => submitAuth(true));
+
+  signOutButton.addEventListener('click', () => {
+    signOut(auth).catch(() => showError(SIGN_OUT_ERROR));
+  });
+
+  // Користувач увійшов: Дошка з його Картками
+  function showBoard(user) {
+    cardsRef = collection(db, 'users', user.uid, 'cards');
+    authView.hidden = true;
+    authError.hidden = true;
+    authPassword.value = '';
+    appView.hidden = false;
+    signOutButton.hidden = false;
+    render();
+    input.focus();
+
+    loadCards()
+      .then(sameSession(loadedCards => {
+        // Картки, додані до завершення завантаження, лишаються в кінці
+        const ids = new Set(loadedCards.map(c => c.id));
+        cards = [...loadedCards, ...cards.filter(c => !ids.has(c.id))];
+        loaded = true;
+        render();
+      }))
+      .catch(sameSession(showLoadError));
+  }
+
+  // Користувач не увійшов: лише форма входу, запитів до бази немає
+  function showAuth() {
+    cardsRef = null;
+    appView.hidden = true;
+    signOutButton.hidden = true;
+    input.value = '';
+    updateAddState();
+    render();
+    authView.hidden = false;
+    authEmail.focus();
+  }
+
+  // Єдине місце, що перемикає екран: при відкритті сторінки, Вході, Реєстрації й Виході
+  onAuthStateChanged(auth, user => {
+    session += 1;
+    cards = [];
+    loaded = false;
+    hideToast();
+    storageWarning.hidden = true;
+    if (user) showBoard(user);
+    else showAuth();
+  });
+
   // ---------- Старт ----------
 
+  // Поки Firebase не повідомив стан входу, не видно ні форми, ні Дошки
   updateThemeButton();
   updateAddState();
-  render();
-  input.focus();
-
-  loadCards()
-    .then(loadedCards => {
-      // Картки, додані до завершення завантаження, лишаються в кінці
-      const ids = new Set(loadedCards.map(c => c.id));
-      cards = [...loadedCards, ...cards.filter(c => !ids.has(c.id))];
-      loaded = true;
-      render();
-    })
-    .catch(showLoadError);
 </script>
 </body>
 </html>
