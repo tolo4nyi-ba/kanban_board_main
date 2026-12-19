@@ -198,6 +198,8 @@
     border-color: var(--accent);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
   }
+  /* Поле дедлайну не розтягується, як поле тексту */
+  form.add input[type="date"] { flex: 0 0 auto; padding: 0 12px; cursor: pointer; }
   .add-hint { margin: 6px 4px 0; font-size: .8rem; color: var(--muted); text-align: right; }
   .btn-primary {
     padding: 12px 20px;
@@ -245,6 +247,9 @@
   .column[data-status="done"] .card-text { color: var(--muted); text-decoration: line-through; }
   .card-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
   .card-date { font-size: .75rem; color: var(--muted); }
+  /* Прострочена Картка: смуга зліва всередині, щоб не перекривати мітку кольору */
+  .card.overdue { box-shadow: inset 4px 0 0 var(--danger), var(--shadow); }
+  .card.overdue .card-deadline { color: var(--danger); font-weight: 600; }
 
   /* Мітка пріоритету: колір тексту підлаштовується під тему через змішування з --text */
   .priority {
@@ -389,6 +394,8 @@
         <option value="medium" selected>Середній</option>
         <option value="high">Високий</option>
       </select>
+      <label class="visually-hidden" for="new-deadline">Дедлайн</label>
+      <input id="new-deadline" type="date" title="Дедлайн (необов’язково)">
       <button class="btn-primary" id="add-button" type="submit" disabled>Додати</button>
     </div>
     <p class="add-hint" id="char-count">0 / 200</p>
@@ -455,6 +462,7 @@
   const form = document.getElementById('add-form');
   const input = document.getElementById('new-card');
   const prioritySelect = document.getElementById('new-priority');
+  const deadlineInput = document.getElementById('new-deadline');
   const addButton = document.getElementById('add-button');
   const charCount = document.getElementById('char-count');
   const storageWarning = document.getElementById('storage-warning');
@@ -508,13 +516,36 @@
 
   // Картка в застосунку → документ у хмарі
   function toCloud(card) {
-    return {
+    const data = {
       title: card.text,
       column: card.status,
       createdAt: card.createdAt,
       priority: card.priority,
       color: card.color,
     };
+    // Дедлайн необов’язковий: без дати поле не записуємо
+    if (card.deadline) data.deadline = card.deadline;
+    return data;
+  }
+
+  // Дедлайн — рядок «РРРР-ММ-ДД» без часу й часового поясу
+  function isValidDeadline(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const date = new Date(y, m - 1, d);
+    return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+  }
+
+  // Сьогоднішня дата за місцевим часом у тому самому форматі
+  function todayString() {
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  }
+
+  // Прострочена — дата раніше за сьогоднішню; сьогоднішня ще не прострочена
+  function isOverdue(card) {
+    return Boolean(card.deadline) && card.deadline < todayString();
   }
 
   // Документ у хмарі → картка в застосунку; некоректні документи пропускаємо
@@ -527,6 +558,8 @@
       createdAt: typeof data.createdAt === 'string' ? data.createdAt : new Date().toISOString(),
       color: COLORS.some(col => col.id === data.color) ? data.color : null,
       priority: PRIORITIES.some(p => p.id === data.priority) ? data.priority : DEFAULT_PRIORITY,
+      // У старих Картках поля дедлайну немає: тоді null, і Картка показується як раніше
+      deadline: isValidDeadline(data.deadline) ? data.deadline : null,
     };
   }
 
@@ -569,9 +602,10 @@
   // Зміни видно одразу, а в хмару вони записуються слідом; якщо запис не вдався,
   // картка повертається до попереднього стану.
 
-  function addCard(text, priority) {
+  function addCard(text, priority, deadline) {
     if (!PRIORITIES.some(p => p.id === priority)) priority = DEFAULT_PRIORITY;
-    const card = { id: newId(), text, status: 'todo', createdAt: new Date().toISOString(), color: null, priority };
+    if (!isValidDeadline(deadline)) deadline = null;
+    const card = { id: newId(), text, status: 'todo', createdAt: new Date().toISOString(), color: null, priority, deadline };
     cards.push(card);
     render();
     saveCard(card).catch(sameSession(() => {
@@ -580,6 +614,7 @@
       // Текст повертається в поле, якщо там порожньо
       if (input.value.trim() === '') {
         input.value = text;
+        if (deadline && !deadlineInput.value) deadlineInput.value = deadline;
         updateAddState();
       }
       showError(SAVE_ERROR);
@@ -701,6 +736,13 @@
     });
   }
 
+  function formatDeadline(value) {
+    const [y, m, d] = value.split('-').map(Number);
+    return new Date(y, m - 1, d).toLocaleDateString('uk-UA', {
+      day: 'numeric', month: 'short', year: 'numeric',
+    });
+  }
+
   function moveButton(label, target, onClick) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -778,6 +820,16 @@
           meta.className = 'card-meta';
           meta.append(badge, time);
 
+          if (card.deadline) {
+            const overdue = isOverdue(card);
+            if (overdue) li.classList.add('overdue');
+            const deadline = document.createElement('time');
+            deadline.className = 'card-date card-deadline';
+            deadline.dateTime = card.deadline;
+            deadline.textContent = 'Дедлайн ' + formatDeadline(card.deadline) + (overdue ? ' · прострочено' : '');
+            meta.append(deadline);
+          }
+
           const actions = document.createElement('div');
           actions.className = 'card-actions';
           actions.append(
@@ -835,8 +887,9 @@
       input.focus();
       return;
     }
-    addCard(text, prioritySelect.value);
+    addCard(text, prioritySelect.value, deadlineInput.value);
     input.value = '';
+    deadlineInput.value = '';
     updateAddState();
     input.focus();
   });
@@ -974,6 +1027,7 @@
     appView.hidden = true;
     signOutButton.hidden = true;
     input.value = '';
+    deadlineInput.value = '';
     updateAddState();
     render();
     authView.hidden = false;
